@@ -2948,7 +2948,7 @@ fn the_crumb_of_a_whole_volume_offers_the_other_volumes(
 fn the_filter_menu_narrows_by_size_and_kind(cx: &mut TestAppContext) {
     use disktree_core::classify::Category;
 
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
@@ -3066,7 +3066,7 @@ fn the_filter_menu_narrows_by_size_and_kind(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_name_filter_has_a_button_of_its_own(cx: &mut TestAppContext) {
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
@@ -3087,7 +3087,7 @@ fn the_name_filter_has_a_button_of_its_own(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn each_size_has_its_own_unit(cx: &mut TestAppContext) {
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
@@ -3126,7 +3126,7 @@ fn each_size_has_its_own_unit(cx: &mut TestAppContext) {
 fn a_size_has_a_dropdown_for_its_unit_and_a_cross_to_empty_it(
     cx: &mut TestAppContext,
 ) {
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
@@ -3200,7 +3200,7 @@ fn the_name_and_the_menu_are_cleared_apart_and_a_miss_is_said(
 ) {
     use disktree_core::classify::Category;
 
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
@@ -3265,7 +3265,7 @@ fn the_name_and_the_menu_are_cleared_apart_and_a_miss_is_said(
 fn the_filter_menu_is_walked_and_worked_by_keyboard(cx: &mut TestAppContext) {
     use disktree_core::classify::Category;
 
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
@@ -3321,7 +3321,7 @@ fn the_filter_menu_is_walked_and_worked_by_keyboard(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn worth_a_look_lists_more_when_asked(cx: &mut TestAppContext) {
-    cx.update(gpui_omarchy::init);
+    cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
     draw(cx);
