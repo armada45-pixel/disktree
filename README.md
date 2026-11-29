@@ -401,6 +401,7 @@ and shows how much free space was actually gained.
 | `ctrl l` (`⌘L` on macOS) | type or paste a path to go to; `esc` puts the trail back |
 | `g` | the whole disk |
 | `p` | show or hide the selection line |
+| `T` | the system's theme, light or dark |
 | `o` | show it in Finder, File Explorer or the file manager |
 | right-click | open that directory in Finder, File Explorer or the file manager; a file is shown selected in its own |
 | `?` | every key |
@@ -410,6 +411,18 @@ On macOS the menu bar also has ⌘⇧R to show the selection in Finder, ⌘R to
 rescan, ⌘[ and ⌘] for back and forward, and ⌘Q, ⌘H and ⌘W (closing the
 window quits); other ⌘ chords are left to the system. On Linux and Windows
 the same work with ctrl, with F5 to rescan too.
+
+The depth, Size / Files / Age, hidden files, apparent size, and the side
+panel's width and whether it is shown are remembered between launches, in
+`disktree/settings` beside the saved SSH hosts; an option on the command
+line still overrules what was saved.
+
+The gear at the end of the bar opens the settings page: the theme (the
+system's, light or dark, as `T` steps through them), up to 10 levels at once
+instead of 6, sizes in GiB (1024s) or GB (1000s, as a drive's box counts),
+and on Windows a shortcut on the Start menu or the desktop, since the
+download has no installer. These are remembered too, and the page names the
+version and build.
 
 The key list closes with `esc`, its Close button, or a click outside it.
 

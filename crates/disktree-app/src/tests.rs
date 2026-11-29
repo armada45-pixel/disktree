@@ -2803,12 +2803,6 @@ fn tiles_distinguish_fresh_stale_scheduled_and_updating_states(
 
 #[gpui_kit::test]
 fn a_click_on_a_key_hint_does_what_the_key_does(cx: &mut TestAppContext) {
-}
-
-#[gpui_kit::test]
-fn the_crumb_of_a_whole_volume_offers_the_other_volumes(
-    cx: &mut TestAppContext,
-) {
     cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
@@ -2838,26 +2832,6 @@ fn the_crumb_of_a_whole_volume_offers_the_other_volumes(
 
     // `v` opens the picker, which takes the keyboard for itself.
     click(cx, "key-volumes");
-}
-
-#[gpui_kit::test]
-    // A directory with a disk above it is not one: its crumb goes to the
-    // top of the scan, as it always did.
-    assert!(!read(&view, cx, Disktree::root_is_a_volume));
-    let crumb = cx.debug_bounds("root-crumb").expect("the root's crumb");
-    cx.simulate_click(crumb.center(), gpui_kit::Modifiers::none());
-    draw(cx);
-    assert!(!read(&view, cx, |app| app.volumes_open));
-
-    update(&view, cx, |app, cx| {
-        app.disk_root = Some(app.root_path.clone());
-        cx.notify();
-    });
-    assert!(read(&view, cx, Disktree::root_is_a_volume));
-    draw(cx);
-    let crumb = cx.debug_bounds("root-crumb").expect("the root's crumb");
-    cx.simulate_click(crumb.center(), gpui_kit::Modifiers::none());
-    draw(cx);
     assert!(read(&view, cx, |app| app.volumes_open));
     press(cx, "escape");
     assert!(!read(&view, cx, |app| app.volumes_open));
@@ -2935,6 +2909,34 @@ fn the_volume_picker_lists_volumes_by_name(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_crumb_of_a_whole_volume_offers_the_other_volumes(
+    cx: &mut TestAppContext,
+) {
+    cx.update(init_theme);
+    let temp = fixture();
+    let (view, cx) = view_over(temp.path(), cx);
+    draw(cx);
+    // A directory with a disk above it is not one: its crumb goes to the
+    // top of the scan, as it always did.
+    assert!(!read(&view, cx, Disktree::root_is_a_volume));
+    let crumb = cx.debug_bounds("root-crumb").expect("the root's crumb");
+    cx.simulate_click(crumb.center(), gpui_kit::Modifiers::none());
+    draw(cx);
+    assert!(!read(&view, cx, |app| app.volumes_open));
+
+    update(&view, cx, |app, cx| {
+        app.disk_root = Some(app.root_path.clone());
+        cx.notify();
+    });
+    assert!(read(&view, cx, Disktree::root_is_a_volume));
+    draw(cx);
+    let crumb = cx.debug_bounds("root-crumb").expect("the root's crumb");
+    cx.simulate_click(crumb.center(), gpui_kit::Modifiers::none());
+    draw(cx);
+    assert!(read(&view, cx, |app| app.volumes_open));
+    press(cx, "escape");
+    assert!(!read(&view, cx, |app| app.volumes_open));
+
     // The disk's label in the panel is the same way on.
     let label = cx.debug_bounds("disk-label").expect("the disk label");
     cx.simulate_click(label.center(), gpui_kit::Modifiers::none());
@@ -3342,4 +3344,153 @@ fn worth_a_look_lists_more_when_asked(cx: &mut TestAppContext) {
     );
     draw(cx);
     assert!(!read(&view, cx, |app| app.insights_all));
+}
+
+#[gpui_kit::test]
+fn the_theme_steps_from_the_system_to_light_to_dark(cx: &mut TestAppContext) {
+    use crate::appearance::ThemeChoice;
+    use gpui_kit::base::ThemeAppearance;
+    use gpui_omarchy::ActiveTheme as _;
+
+    cx.update(init_theme);
+    let temp = fixture();
+    let (view, cx) = view_over(temp.path(), cx);
+    draw(cx);
+    assert_eq!(read(&view, cx, |app| app.theme_choice), ThemeChoice::System);
+
+    press(cx, "shift-t");
+    read(&view, cx, |app| {
+        assert_eq!(app.theme_choice, ThemeChoice::Light);
+        let said = app.notice.as_ref().map(|(text, _)| text.as_str());
+        assert_eq!(said, Some("Light theme"));
+    });
+    cx.update(|_, cx| {
+        assert!(matches!(cx.omarchy().appearance, ThemeAppearance::Light));
+    });
+
+    // Round again, and a frame draws in each.
+    press(cx, "shift-t");
+    assert_eq!(read(&view, cx, |app| app.theme_choice), ThemeChoice::Dark);
+    cx.update(|_, cx| {
+        assert!(matches!(cx.omarchy().appearance, ThemeAppearance::Dark));
+    });
+    // `t` alone is still the Size | Files | Age switch.
+    press(cx, "t");
+    read(&view, cx, |app| {
+        assert_eq!(app.theme_choice, ThemeChoice::Dark);
+        assert_eq!(app.mode_index(), 1);
+    });
+    // In the filter a capital T is a letter of the name, not the key.
+    press(cx, "/");
+    press(cx, "shift-t");
+    assert_eq!(read(&view, cx, |app| app.theme_choice), ThemeChoice::Dark);
+}
+
+#[gpui_kit::test]
+fn view_choices_are_written_down_as_they_change(cx: &mut TestAppContext) {
+    cx.update(init_theme);
+    let temp = fixture();
+    let config = tempfile::TempDir::new().expect("tempdir");
+    let path = config.path().join("disktree").join("settings");
+    let (view, cx) = view_over(temp.path(), cx);
+    update(&view, cx, |app, _| app.settings_path = Some(path.clone()));
+    draw(cx);
+    assert!(!path.exists(), "nothing changed yet");
+
+    press(cx, "]");
+    press(cx, "t");
+    press(cx, "p");
+    let saved = crate::settings::load(&path).expect("saved");
+    assert_eq!(saved.depth, 4);
+    assert_eq!(saved.mode, 1);
+    assert!(!saved.show_selection);
+
+    // And a window opened with them starts as this one was left.
+    let again = update(&view, cx, |app, _| {
+        app.show_selection = true;
+        app.panel_rems = crate::state::PANEL_MIN_REMS;
+        app.apply_settings(&saved);
+        app.settings()
+    });
+    assert!(!again.show_selection);
+    assert!((again.panel_rems - saved.panel_rems).abs() < f32::EPSILON);
+    assert_eq!(again.mode, 1);
+}
+
+#[gpui_kit::test]
+fn the_settings_page_unlocks_deeper_levels(cx: &mut TestAppContext) {
+    cx.update(init_theme);
+    let temp = fixture();
+    let (view, cx) = view_over(temp.path(), cx);
+    draw(cx);
+
+    let gear = cx.debug_bounds("settings").expect("the settings button");
+    cx.simulate_click(gear.center(), gpui_kit::Modifiers::none());
+    draw(cx);
+    assert!(read(&view, cx, |app| app.settings_open));
+    assert!(cx.debug_bounds("settings-card").is_some());
+    // Nothing behind the page takes a key while it is up.
+    press(cx, "]");
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 3);
+    press(cx, "escape");
+    assert!(!read(&view, cx, |app| app.settings_open));
+
+    // Six levels is as deep as the view goes until more are allowed.
+    for _ in 0..9 {
+        press(cx, "]");
+    }
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 6);
+    update(&view, cx, |app, cx| app.set_deep_levels(true, cx));
+    for _ in 0..9 {
+        press(cx, "]");
+    }
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 10);
+    // Taking the allowance back brings the depth back within it.
+    update(&view, cx, |app, cx| app.set_deep_levels(false, cx));
+    draw(cx);
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 6);
+}
+
+#[gpui_kit::test]
+fn the_settings_page_changes_the_theme_and_names_the_build(
+    cx: &mut TestAppContext,
+) {
+    use crate::appearance::ThemeChoice;
+    use gpui_kit::base::ThemeAppearance;
+
+    cx.update(init_theme);
+    let temp = fixture();
+    let config = tempfile::TempDir::new().expect("tempdir");
+    let path = config.path().join("disktree").join("settings");
+    let (view, cx) = view_over(temp.path(), cx);
+    update(&view, cx, |app, _| app.settings_path = Some(path.clone()));
+    draw(cx);
+    let click = |cx: &mut Window, selector: &'static str| {
+        let at = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(at.center(), gpui_kit::Modifiers::none());
+        draw(cx);
+    };
+    click(cx, "settings");
+    assert!(cx.debug_bounds("about").is_some(), "version and build");
+
+    // Each button puts its theme in force, and the page stays open.
+    for (selector, choice, appearance) in [
+        ("theme-light", ThemeChoice::Light, ThemeAppearance::Light),
+        ("theme-dark", ThemeChoice::Dark, ThemeAppearance::Dark),
+        ("theme-light", ThemeChoice::Light, ThemeAppearance::Light),
+    ] {
+        click(cx, selector);
+        read(&view, cx, |app| {
+            assert_eq!(app.theme_choice, choice);
+            assert!(app.settings_open);
+        });
+        cx.update(|_, cx| assert_eq!(cx.omarchy().appearance, appearance));
+    }
+    // The choice is kept for the next launch.
+    let saved = crate::settings::load(&path).expect("saved");
+    assert_eq!(saved.theme, ThemeChoice::Light);
+    // And the key agrees with the buttons about which one is on.
+    press(cx, "escape");
+    press(cx, "shift-t");
+    assert_eq!(read(&view, cx, |app| app.theme_choice), ThemeChoice::Dark);
 }

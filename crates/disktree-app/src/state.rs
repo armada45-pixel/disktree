@@ -43,9 +43,11 @@ use gpui_kit::{
 use gpui_omarchy::Status;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::appearance::ThemeChoice;
 use crate::git::GitState;
 
 use crate::marks::{Marks, is_hidden};
+use crate::settings::Settings;
 use crate::treemap_view::{Mosaic, TileDeco};
 
 /// What a tile's colour says.
@@ -98,6 +100,12 @@ pub enum Crumb {
 pub const PANEL_REMS: f32 = 23.0;
 pub const PANEL_MIN_REMS: f32 = 17.0;
 pub const PANEL_MAX_REMS: f32 = 44.0;
+
+/// How many levels can be drawn at once. Past six a whole disk is tens of
+/// thousands of tiles too small to read and slow to lay out, so the levels
+/// beyond are there only for whoever asks for them in the settings.
+pub const USUAL_LEVELS: u32 = 6;
+pub const DEEP_LEVELS: u32 = 10;
 
 /// The panel width, in rem, for its left edge at `pointer_x` in a window
 /// `viewport` pixels wide: between its limits, and never so wide that the
@@ -220,7 +228,7 @@ fn remote_cache_host(host: &str) -> disktree_scanner::HostKey {
 
 /// Persistent list of successfully connected SSH hosts (MRU order, one host
 /// per line in `$XDG_CONFIG_HOME/disktree/ssh-hosts`).
-mod ssh_hosts {
+pub mod ssh_hosts {
     use std::path::{Path, PathBuf};
 
     const MAX_HOSTS: usize = 20;
@@ -536,10 +544,6 @@ pub struct History {
 /// How many directories back is remembered. Far more than anyone clicks
 /// through, and small enough that pruning after a scan costs nothing.
 const HISTORY_DEPTH: usize = 100;
-
-/// The most levels drawn at once. The depth hint's click wraps here, so
-/// it has to be the same number the keys stop at.
-const DEPTH_LIMIT: u32 = 6;
 
 /// Result of the removal run, summarised for the final screen.
 #[derive(Clone, Debug, Default)]
@@ -1278,6 +1282,12 @@ pub struct Disktree {
     remote_platform: String,
     pub remote_identity: Option<disktree_core::identity::HostIdentity>,
     pub home: Option<PathBuf>,
+    /// Whose palette is drawn.
+    pub theme_choice: ThemeChoice,
+    /// Whether [`DEEP_LEVELS`] may be drawn, rather than [`USUAL_LEVELS`].
+    pub deep_levels: bool,
+    /// The settings page is over the window.
+    pub settings_open: bool,
     pub options: ScanOptions,
     scanner: Scanner,
     pub arena: Option<Arc<TreeArena>>,
@@ -1434,6 +1444,9 @@ pub struct Disktree {
     pub size_error: Option<(usize, String)>,
     /// The menu's least and most fields, built the first time it opens.
     pub size_inputs: Option<(Entity<InputState>, Entity<InputState>)>,
+    /// Where the view choices are saved. `None` keeps them for this run
+    /// only: no settings directory, or a test that must not write to one.
+    pub settings_path: Option<PathBuf>,
 }
 
 impl Disktree {
@@ -1519,6 +1532,9 @@ impl Disktree {
             remote_platform: String::new(),
             remote_identity: None,
             home,
+            theme_choice: ThemeChoice::default(),
+            deep_levels: false,
+            settings_open: false,
             options,
             scanner,
             arena: None,
@@ -1546,7 +1562,7 @@ impl Disktree {
             tile_rects: FxHashMap::default(),
             last_treemap_size: Size::default(),
             layout_options: LayoutOptions {
-                max_depth: depth.clamp(1, DEPTH_LIMIT),
+                max_depth: depth.clamp(1, DEEP_LEVELS),
                 ..LayoutOptions::default()
             },
             cache: None,
@@ -1620,7 +1636,15 @@ impl Disktree {
             unit_selects: None,
             size_error: None,
             size_inputs: None,
+            settings_path: None,
         };
+        // The panel's width changes continuously under a drag, so it is
+        // written down once, on the way out, with everything else.
+        cx.on_app_quit(|this, _| {
+            this.save_settings();
+            std::future::ready(())
+        })
+        .detach();
         if local && start {
             tree.device = device_for(&tree.root_path);
             tree.full_disk_access = tree
@@ -3073,6 +3097,7 @@ impl Disktree {
     /// `include_hidden` without rescanning disk.
     pub fn toggle_hidden(&mut self, cx: &mut Context<'_, Self>) {
         self.options.include_hidden = !self.options.include_hidden;
+        self.save_settings();
         if self.remote.is_none()
             && let Some(arena) = self.arena.clone()
         {
@@ -3086,6 +3111,7 @@ impl Disktree {
     /// local `TreeArena`.
     pub fn toggle_apparent_size(&mut self, cx: &mut Context<'_, Self>) {
         self.options.apparent_size = !self.options.apparent_size;
+        self.save_settings();
         if self.remote.is_none()
             && let Some(arena) = self.arena.clone()
         {
@@ -4590,9 +4616,11 @@ impl Disktree {
     /// a treemap: seeing further in without changing what is on screen.
     pub fn adjust_depth(&mut self, step: i32, cx: &mut Context<'_, Self>) {
         let depth = (self.layout_options.max_depth.cast_signed() + step)
-            .clamp(1, DEPTH_LIMIT.cast_signed()) as u32;
+            .clamp(1, self.depth_limit().cast_signed())
+            as u32;
         self.layout_options.max_depth = depth;
         self.cache = None;
+        self.save_settings();
         cx.notify();
     }
 
@@ -4644,7 +4672,128 @@ impl Disktree {
         if self.options.metric != metric {
             self.toggle_metric(cx);
         }
+        self.save_settings();
         cx.notify();
+    }
+
+    /// The view choices as they stand, for the settings file.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            theme: self.theme_choice,
+            depth: self.layout_options.max_depth,
+            include_hidden: self.options.include_hidden,
+            apparent_size: self.options.apparent_size,
+            mode: self.mode_index(),
+            panel_rems: self.panel_rems,
+            show_selection: self.show_selection,
+            deep_levels: self.deep_levels,
+            decimal_units: disktree_core::size::decimal_units(),
+        }
+    }
+
+    /// The deepest the view may be asked to draw.
+    pub const fn depth_limit(&self) -> u32 {
+        if self.deep_levels {
+            DEEP_LEVELS
+        } else {
+            USUAL_LEVELS
+        }
+    }
+
+    /// Allow [`DEEP_LEVELS`], or go back to [`USUAL_LEVELS`] and to a
+    /// depth within them.
+    pub fn set_deep_levels(&mut self, on: bool, cx: &mut Context<'_, Self>) {
+        self.deep_levels = on;
+        let limit = self.depth_limit();
+        if self.layout_options.max_depth > limit {
+            self.layout_options.max_depth = limit;
+            self.cache = None;
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Write sizes in GB, thousands, or in GiB, 1024s. A drive sold as
+    /// 500 GB reads 500 in the first and 465 in the second.
+    pub fn set_decimal_units(&self, decimal: bool, cx: &mut Context<'_, Self>) {
+        disktree_core::size::set_decimal_units(decimal);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// The settings page, over whatever is on screen.
+    pub fn open_settings(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.can_start_over() {
+            return;
+        }
+        self.settings_open = true;
+        self.notice = None;
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, cx: &mut Context<'_, Self>) {
+        self.settings_open = false;
+        self.focus_request = Some(FocusTarget::Root);
+        cx.notify();
+    }
+
+    /// Put a shortcut to this program on the Start menu or the desktop.
+    /// Off the UI thread: it waits on another program to write the link.
+    pub fn create_shortcut(
+        place: crate::shortcut::Place,
+        cx: &Context<'_, Self>,
+    ) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::shortcut::create(place) });
+        cx.spawn(async move |this, cx| {
+            let notice = match task.await {
+                Ok(link) => {
+                    (format!("added {}", link.display()), Status::Success)
+                }
+                Err(error) => (
+                    format!(
+                        "could not add a shortcut to {}: {error}",
+                        place.name()
+                    ),
+                    Status::Error,
+                ),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(notice);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Take the saved choices the command line has no flag for. The depth
+    /// and the scan options arrive through the arguments instead, where a
+    /// flag can overrule them.
+    pub fn apply_settings(&mut self, saved: &Settings) {
+        disktree_core::size::set_decimal_units(saved.decimal_units);
+        // Put in force before the window opened; this only remembers it.
+        self.theme_choice = saved.theme;
+        self.deep_levels = saved.deep_levels;
+        // Age keeps areas by size, so it only holds while nothing, saved
+        // or flagged, asked for areas by files.
+        if saved.mode == 2 && self.options.metric == Metric::Bytes {
+            self.color_mode = ColorMode::Age;
+        }
+        self.panel_rems = saved.panel_rems;
+        self.show_selection = saved.show_selection;
+    }
+
+    /// Write the view choices down. A failure goes to standard error and
+    /// no further: the choice still holds for this run, and a notice on
+    /// every click would be worse than the loss.
+    pub fn save_settings(&self) {
+        let Some(path) = self.settings_path.as_deref() else {
+            return;
+        };
+        if let Err(error) = crate::settings::save(path, &self.settings()) {
+            eprintln!("Cannot save settings: {error}");
+        }
     }
 
     /// The Size | Files | Age choice currently on.
@@ -5453,6 +5602,56 @@ impl Disktree {
 
     // ── input ───────────────────────────────────────────────────────────
 
+    /// `T`, the one key that needs the window: the theme follows its
+    /// appearance. Only where the treemap has the keyboard, so it does not
+    /// fire under a dialog, a menu or the filter.
+    pub fn on_window_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let quiet = self.can_start_over()
+            && !self.find.is_editing()
+            && !self.show_help
+            && self.crumb_menu.is_none();
+        let modifiers = &event.keystroke.modifiers;
+        let chord = modifiers.control || modifiers.platform;
+        let shifted = modifiers.shift && !chord && !modifiers.alt;
+        if !(quiet && shifted && event.keystroke.key == "t") {
+            return false;
+        }
+        self.cycle_theme(window, cx);
+        true
+    }
+
+    /// `T`: the system's theme, then light, then dark, and round again.
+    pub fn cycle_theme(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        self.set_theme(self.theme_choice.next(), window, cx);
+    }
+
+    /// Draw with `choice` from now on, and remember it.
+    pub fn set_theme(
+        &mut self,
+        choice: ThemeChoice,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.theme_choice = choice;
+        crate::appearance::choose(
+            self.theme_choice,
+            window.appearance(),
+            self.home.as_deref(),
+            cx,
+        );
+        self.notice = Some((
+            format!("{} theme", self.theme_choice.name()),
+            Status::Neutral,
+        ));
+        self.save_settings();
+        cx.notify();
+    }
+
     /// Handle a key press.
     pub fn on_key_down(
         &mut self,
@@ -5469,6 +5668,7 @@ impl Disktree {
         self.screen == Screen::Explore
             && !self.confirm_open
             && !self.volumes_open
+            && !self.settings_open
     }
 
     /// Ask for a local directory and scan it: an app opened from the launcher
@@ -5754,6 +5954,14 @@ impl Disktree {
             return;
         }
 
+        // The settings page has controls of its own; only Escape is ours.
+        if self.settings_open {
+            if key == "escape" {
+                self.close_settings(cx);
+            }
+            return;
+        }
+
         // ⌘ chords belong to the menu bar (⌘Q, ⌘W, ⌘R) or to the system.
         // Read as plain letters they would act twice or by surprise: ⌘D
         // would re-scan with apparent sizes, ⌘H would hide *and* toggle.
@@ -5855,8 +6063,10 @@ impl Disktree {
             // The hint names both keys and a click can only be one: it
             // draws one level more, and past the deepest starts over.
             Screen::Explore if key == "[ ]" => {
-                let step = if self.layout_options.max_depth >= DEPTH_LIMIT {
-                    1 - DEPTH_LIMIT.cast_signed()
+                // Wrap where the keys stop, which the settings may raise.
+                let limit = self.depth_limit();
+                let step = if self.layout_options.max_depth >= limit {
+                    1 - limit.cast_signed()
                 } else {
                     1
                 };
@@ -5973,6 +6183,7 @@ impl Disktree {
             "d" if !control => self.toggle_apparent_size(cx),
             "p" if !control => {
                 self.show_selection = !self.show_selection;
+                self.save_settings();
                 cx.notify();
             }
             "o" if !control => self.reveal_target(cx),

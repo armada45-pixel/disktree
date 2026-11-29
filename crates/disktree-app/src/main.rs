@@ -16,6 +16,8 @@ mod appearance;
 mod git;
 mod marks;
 mod palette;
+mod settings;
+mod shortcut;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -99,7 +101,15 @@ fn run() -> Result<()> {
     if extract_scanner()? {
         return Ok(());
     }
-    let args = parse_args(std::env::args_os().skip(1))?;
+    let settings_path = settings::path();
+    let chosen = settings_path
+        .as_deref()
+        .map_or_else(|| Ok(settings::Settings::default()), settings::load)
+        .unwrap_or_else(|error| {
+            eprintln!("Cannot load settings: {error}; using the defaults");
+            settings::Settings::default()
+        });
+    let args = parse_args_with(std::env::args_os().skip(1), &chosen)?;
 
     if args.check {
         let host = args
@@ -169,8 +179,15 @@ fn run() -> Result<()> {
             app_menu::install(cx);
             let home = std::env::home_dir();
             let native_look = appearance::follows_system(home.as_deref());
-            if native_look {
-                appearance::apply(cx.window_appearance(), cx);
+            // An Omarchy theme is already followed; anything else is put
+            // in force here, a saved light or dark over either.
+            if native_look || chosen.theme != appearance::ThemeChoice::System {
+                appearance::choose(
+                    chosen.theme,
+                    cx.window_appearance(),
+                    home.as_deref(),
+                    cx,
+                );
             }
             let options = args.options;
             let root_for_app = root.clone();
@@ -213,7 +230,7 @@ fn run() -> Result<()> {
                             appearance::follow(window);
                         }
                         cx.new(|cx| {
-                            if args.choose_root {
+                            let mut app = if args.choose_root {
                                 Disktree::choose(
                                     options,
                                     depth,
@@ -229,7 +246,10 @@ fn run() -> Result<()> {
                                     args.remote_disk,
                                     cx,
                                 )
-                            }
+                            };
+                            app.settings_path.clone_from(&settings_path);
+                            app.apply_settings(&chosen);
+                            app
                         })
                     },
                 )
@@ -278,10 +298,33 @@ fn extract_scanner() -> Result<bool> {
 }
 
 /// Read the command line, program name already skipped.
+#[cfg(test)]
 fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args> {
+    parse_args_with(args, &settings::Settings::default())
+}
+
+/// Saved choices are where the options start; a flag then overrules one.
+fn parse_args_with(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    saved: &settings::Settings,
+) -> Result<Args> {
     let mut root: Option<PathBuf> = None;
-    let mut options = ScanOptions::default();
-    let mut depth = 4_u32;
+    let mut options = ScanOptions {
+        apparent_size: saved.apparent_size,
+        include_hidden: saved.include_hidden,
+        metric: if saved.mode == 1 {
+            disktree_core::tree::Metric::Files
+        } else {
+            disktree_core::tree::Metric::Bytes
+        },
+        ..ScanOptions::default()
+    };
+    let mut depth = saved.depth;
+    let deepest = if saved.deep_levels {
+        state::DEEP_LEVELS
+    } else {
+        state::USUAL_LEVELS
+    };
     let mut disk = false;
     // `std::env::args` panics on a name that is not Unicode, and a path is
     // any name: a restart as administrator hands the root back exactly as
@@ -322,8 +365,8 @@ fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args> {
                 let value = text(args.next(), "--depth needs a number")?;
                 depth = value.parse().context("--depth needs a number")?;
                 anyhow::ensure!(
-                    (1..=6).contains(&depth),
-                    "--depth must be 1 to 6"
+                    (1..=deepest).contains(&depth),
+                    "--depth must be 1 to {deepest}"
                 );
             }
             "--scan-threads" => {
@@ -416,7 +459,7 @@ fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args> {
         check,
         choose_root,
         options,
-        depth: depth.clamp(1, 6),
+        depth: depth.clamp(1, deepest),
     })
 }
 
@@ -462,6 +505,39 @@ mod argument_tests {
             .copied()
             .chain(std::iter::once("."))
             .map(std::ffi::OsString::from)
+    }
+
+    #[test]
+    fn saved_view_choices_are_where_the_flags_start() {
+        let saved = settings::Settings {
+            depth: 5,
+            include_hidden: false,
+            apparent_size: true,
+            mode: 1,
+            ..settings::Settings::default()
+        };
+        let args = parse_args_with(arguments(&[]), &saved).expect("saved");
+        assert_eq!(args.depth, 5);
+        assert!(!args.options.include_hidden);
+        assert!(args.options.apparent_size);
+        assert_eq!(args.options.metric, disktree_core::tree::Metric::Files);
+        let args = parse_args_with(
+            arguments(&["--depth", "2", "--metric", "bytes"]),
+            &saved,
+        )
+        .expect("flags");
+        assert_eq!(args.depth, 2);
+        assert_eq!(args.options.metric, disktree_core::tree::Metric::Bytes);
+
+        // Past six only once the settings allow it.
+        assert!(parse_args_with(arguments(&["--depth", "9"]), &saved).is_err());
+        let deep = settings::Settings {
+            deep_levels: true,
+            ..saved
+        };
+        let args =
+            parse_args_with(arguments(&["--depth", "9"]), &deep).expect("deep");
+        assert_eq!(args.depth, 9);
     }
 
     #[test]
