@@ -1818,6 +1818,7 @@ impl Disktree {
         }
         let outcome = match result {
             Ok((mut volumes, home)) => {
+                by_name(&mut volumes);
                 if let Some(home) = home
                     && !volumes.iter().any(|volume| volume.point == home)
                 {
@@ -6000,6 +6001,16 @@ pub fn now_seconds() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+/// Order the picker's volumes by name, as a file manager lists drives: a
+/// volume is found where its letter or name says, not in whatever order the
+/// system enumerates them. Without regard to case, so `/Volumes/archive` is
+/// not sent below every capital.
+fn by_name(volumes: &mut [disktree_core::space::Volume]) {
+    volumes.sort_by_cached_key(|volume| {
+        volume.point.to_string_lossy().to_lowercase()
+    });
 }
 
 /// Expand a leading `~` or `~/` against the local home directory.

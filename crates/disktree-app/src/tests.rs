@@ -2815,7 +2815,9 @@ fn a_click_on_a_key_hint_does_what_the_key_does(cx: &mut TestAppContext) {
     assert_eq!(read(&view, cx, |app| app.screen), Screen::Review);
     click(cx, "key-back");
     assert_eq!(read(&view, cx, |app| app.screen), Screen::Explore);
+}
 
+#[gpui_kit::test]
 fn the_bar_ends_with_the_way_to_the_repository(cx: &mut TestAppContext) {
     cx.update(init_theme);
     let temp = fixture();
@@ -2839,4 +2841,35 @@ fn the_bar_ends_with_the_way_to_the_repository(cx: &mut TestAppContext) {
         "{} is not a page on GitHub",
         crate::state::REPOSITORY
     );
+}
+
+#[gpui_kit::test]
+fn the_volume_picker_lists_volumes_by_name(cx: &mut TestAppContext) {
+    cx.update(init_theme);
+    let temp = fixture();
+    let (view, cx) = view_over(temp.path(), cx);
+    let volume = |point: &str| Volume {
+        point: PathBuf::from(point),
+        device: None,
+        space: None,
+    };
+    update(&view, cx, |app, cx| {
+        app.volumes_open = true;
+        app.finish_volume_listing(
+            Ok((
+                vec![volume("E:\\"), volume("c:\\"), volume("D:\\")],
+                Some(PathBuf::from("Z:\\home")),
+            )),
+            cx,
+        );
+    });
+    draw(cx);
+    let order = read(&view, cx, |app| {
+        app.volumes
+            .iter()
+            .map(|volume| volume.point.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    });
+    // The home directory stays on top; the drives follow by letter.
+    assert_eq!(order, ["Z:\\home", "c:\\", "D:\\", "E:\\"]);
 }
