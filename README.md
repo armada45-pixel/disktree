@@ -295,10 +295,10 @@ tool-owned data. The remote helper itself has no delete operation.
 ### The screen
 
 - **Top:** the trail from `/`, then what is measured — **Size**, **Files** or
-  **Age**, **Hidden files**, **Apparent size**, and the depth drawn. Click
-  the empty space beside the trail, or press `ctrl l`, and the trail becomes
-  a text field holding the path: copy it, or type or paste another and press
-  Enter to go there. In the
+  **Age**, **Hidden files**, **Apparent size**, and the depth drawn; at the
+  end, the way to GitHub. Click the empty space beside the trail, or press
+  `ctrl l`, and the trail becomes a text field holding the path: copy it, or
+  type or paste another and press Enter to go there. In the
   tree a crumb goes there, and its ▾ lists its siblings, largest first with
   their share and size, to jump sideways (arrows and Enter work too). Above
   the scanned root a crumb is dimmer, and clicking it widens the scan to
