@@ -5569,9 +5569,12 @@ impl Disktree {
             .map_or_else(|| real.clone(), Path::to_path_buf))
     }
 
-    /// The key that needs the window: `ctrl l` for the path field. Only
-    /// where the treemap has the keyboard, so it does not fire under a
-    /// dialog, a menu or the filter.
+    // ── input ───────────────────────────────────────────────────────────
+
+    /// The keys that need the window: `ctrl l` for the path field, and
+    /// `T`, since the theme follows the window's appearance. Only where
+    /// the treemap has the keyboard, so neither fires under a dialog, a
+    /// menu or the filter.
     pub fn on_window_key(
         &mut self,
         event: &KeyDownEvent,
@@ -5588,41 +5591,17 @@ impl Disktree {
         }
         let modifiers = &event.keystroke.modifiers;
         let chord = modifiers.control || modifiers.platform;
+        let key = event.keystroke.key.as_str();
         // The address bar's key in browsers and file managers.
-        if event.keystroke.key == "l"
-            && chord
-            && !modifiers.shift
-            && !modifiers.alt
-        {
+        if key == "l" && chord && !modifiers.shift && !modifiers.alt {
             self.open_path_bar(window, cx);
             return true;
         }
-        false
-    }
-
-    // ── input ───────────────────────────────────────────────────────────
-
-    /// `T`, the one key that needs the window: the theme follows its
-    /// appearance. Only where the treemap has the keyboard, so it does not
-    /// fire under a dialog, a menu or the filter.
-    pub fn on_window_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        let quiet = self.can_start_over()
-            && !self.find.is_editing()
-            && !self.show_help
-            && self.crumb_menu.is_none();
-        let modifiers = &event.keystroke.modifiers;
-        let chord = modifiers.control || modifiers.platform;
-        let shifted = modifiers.shift && !chord && !modifiers.alt;
-        if !(quiet && shifted && event.keystroke.key == "t") {
-            return false;
+        if key == "t" && modifiers.shift && !chord && !modifiers.alt {
+            self.cycle_theme(window, cx);
+            return true;
         }
-        self.cycle_theme(window, cx);
-        true
+        false
     }
 
     /// `T`: the system's theme, then light, then dark, and round again.
