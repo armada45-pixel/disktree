@@ -891,9 +891,23 @@ impl Disktree {
         self.volumes.clear();
         self.volume_highlight = 0;
         self.volumes_loading = true;
+        let remote = self.remote.clone();
         // Removable media and network volumes can take seconds to answer.
         // Keep Escape and the window responsive while probing them.
         let task = cx.background_executor().spawn(async move {
+            // Another machine's disks are its own to list: nothing here
+            // may be probed for its paths.
+            if let Some(remote) = remote {
+                return disktree_core::remote::volumes(&remote).map(
+                    |mut volumes| {
+                        if !with_current {
+                            volumes.retain(|volume| volume.point != root_path);
+                        }
+                        by_name(&mut volumes);
+                        volumes
+                    },
+                );
+            }
             let mut volumes = disktree_core::space::volumes();
             if let Some(root) = volume_root_for(&root_path)
                 && !volumes.iter().any(|volume| volume.point == root)
@@ -909,14 +923,20 @@ impl Disktree {
                 volumes.retain(|volume| volume.point != root_path);
             }
             by_name(&mut volumes);
-            volumes
+            Ok(volumes)
         });
         cx.spawn(async move |this, cx| {
             let volumes = task.await;
             let _ = this.update(cx, |this, cx| {
                 let wanted = this.volumes_open || this.home_open;
                 if wanted && this.volume_epoch == epoch {
-                    this.volumes = volumes;
+                    this.volumes = volumes.unwrap_or_else(|error| {
+                        this.notice = Some((
+                            format!("Could not list the disks there: {error}"),
+                            Status::Error,
+                        ));
+                        Vec::new()
+                    });
                     this.volumes_loading = false;
                     cx.notify();
                 }
@@ -953,6 +973,11 @@ impl Disktree {
         self.volumes_open = false;
         self.home_open = false;
         self.volumes.clear();
+        if let Some(remote) = &self.remote {
+            let there = remote.at(&point.to_string_lossy());
+            self.set_remote(there, cx);
+            return;
+        }
         self.set_root(point, cx);
     }
 

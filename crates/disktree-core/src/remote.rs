@@ -14,10 +14,11 @@
 //! macOS or the BSDs.
 
 use std::io::{self, BufRead, BufReader, Read as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::scan::{ScanOptions, ScanProgress};
+use crate::space::{SpaceInfo, Volume};
 use crate::tree::{Node, NodeKind};
 
 /// Somewhere to scan on another machine.
@@ -155,13 +156,8 @@ fn listing_command(path: &str, options: &ScanOptions) -> String {
     )
 }
 
-/// List `remote` over SSH and build its tree, sizes not yet totalled.
-/// Blocks until the listing ends or `progress` is cancelled.
-pub(crate) fn scan(
-    remote: &Remote,
-    options: &ScanOptions,
-    progress: &ScanProgress,
-) -> io::Result<Node> {
+/// `ssh`, ready to run `remote_command` on `remote`'s machine.
+fn ssh(remote: &Remote, remote_command: &str) -> Command {
     let mut command = Command::new("ssh");
     command
         // No prompt can be answered from a window: a key, an agent or the
@@ -179,7 +175,7 @@ pub(crate) fn scan(
     command
         .arg("--")
         .arg(as_configured(&remote.target, &config))
-        .arg(listing_command(&remote.path, options))
+        .arg(remote_command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -189,6 +185,110 @@ pub(crate) fn scan(
         // `CREATE_NO_WINDOW`: no console flashes up beside the window.
         command.creation_flags(0x0800_0000);
     }
+    command
+}
+
+/// The other machine's disks, as its `df` lists them, each with its room.
+/// It only reads, like everything here.
+pub fn volumes(remote: &Remote) -> io::Result<Vec<Volume>> {
+    let output =
+        ssh(remote, "LC_ALL=C df -P -T -B1")
+            .output()
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("cannot start ssh: {error}"),
+                )
+            })?;
+    let volumes = volumes_in(&String::from_utf8_lossy(&output.stdout));
+    // `df` ends with 1 when one filesystem cannot be read and still lists
+    // the rest, so only an empty answer is a failure.
+    if volumes.is_empty() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(io::Error::other(
+            said.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("df listed no disk")
+                .to_owned(),
+        ));
+    }
+    Ok(volumes)
+}
+
+/// The disks in `df -P -T -B1` output: the filesystems on a device, one
+/// per device, at its shortest mount point.
+fn volumes_in(listing: &str) -> Vec<Volume> {
+    let mut volumes: Vec<Volume> = Vec::new();
+    for line in listing.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        let (
+            Some(device),
+            Some(kind),
+            Some(total),
+            Some(used),
+            Some(available),
+            Some(_percent),
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            continue;
+        };
+        // The mount point is the rest of the line, spaces and all.
+        let point = fields.collect::<Vec<_>>().join(" ");
+        // tmpfs, proc and their kind are not on a device and hold nothing
+        // to clean up; a squashfs is a snap or a live image, read-only.
+        if !device.starts_with("/dev/")
+            || kind == "squashfs"
+            || point.is_empty()
+        {
+            continue;
+        }
+        let (Ok(total), Ok(used), Ok(available)) =
+            (total.parse::<u64>(), used.parse::<u64>(), available.parse())
+        else {
+            continue;
+        };
+        let volume = Volume {
+            point: PathBuf::from(point),
+            device: Some(device.to_owned()),
+            space: Some(SpaceInfo {
+                total,
+                free: total.saturating_sub(used),
+                available,
+            }),
+            label: None,
+        };
+        // One device mounted twice (a btrfs disk at `/` and `/home`) is one
+        // disk: the shortest mount point is the top of it.
+        if let Some(known) = volumes
+            .iter_mut()
+            .find(|known| known.device == volume.device)
+        {
+            if volume.point.as_os_str().len() < known.point.as_os_str().len() {
+                *known = volume;
+            }
+            continue;
+        }
+        volumes.push(volume);
+    }
+    volumes
+}
+
+/// List `remote` over SSH and build its tree, sizes not yet totalled.
+/// Blocks until the listing ends or `progress` is cancelled.
+pub(crate) fn scan(
+    remote: &Remote,
+    options: &ScanOptions,
+    progress: &ScanProgress,
+) -> io::Result<Node> {
+    let mut command = ssh(remote, &listing_command(&remote.path, options));
     let mut child = command.spawn().map_err(|error| {
         io::Error::new(error.kind(), format!("cannot start ssh: {error}"))
     })?;
@@ -407,6 +507,29 @@ mod tests {
         assert_eq!(as_configured("X.LAN", config), "X.LAN");
         assert_eq!(as_configured("10.0.0.9", config), "10.0.0.9");
         assert_eq!(as_configured("me@box", ""), "me@box");
+    }
+
+    #[test]
+    fn the_disks_are_what_df_lists_on_a_device_once_each() {
+        let listing = "\
+Filesystem     Type     1-B-blocks  Used Available Capacity Mounted on
+udev           devtmpfs  100         0      100       0% /dev
+/dev/nvme0n1p2 btrfs     1000      400      500      45% /home
+/dev/nvme0n1p2 btrfs     1000      400      500      45% /
+/dev/loop3     squashfs   50        50        0     100% /snap/core/1
+/dev/sdb1      ext4     2000      100     1800       6% /mnt/my disk
+tmpfs          tmpfs     100         0      100       0% /run
+";
+        let volumes = volumes_in(listing);
+        let points: Vec<_> =
+            volumes.iter().map(|volume| volume.point.clone()).collect();
+        assert_eq!(points, [PathBuf::from("/"), PathBuf::from("/mnt/my disk")]);
+        let space = volumes[0].space.expect("room");
+        assert_eq!(
+            (space.total, space.free, space.available),
+            (1000, 600, 500)
+        );
+        assert!(volumes_in("Filesystem Type\n").is_empty());
     }
 
     #[test]
