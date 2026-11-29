@@ -2769,6 +2769,12 @@ fn tiles_distinguish_fresh_stale_scheduled_and_updating_states(
 
 #[gpui_kit::test]
 fn a_click_on_a_key_hint_does_what_the_key_does(cx: &mut TestAppContext) {
+}
+
+#[gpui_kit::test]
+fn the_crumb_of_a_whole_volume_offers_the_other_volumes(
+    cx: &mut TestAppContext,
+) {
     cx.update(init_theme);
     let temp = fixture();
     let (view, cx) = view_over(temp.path(), cx);
@@ -2798,6 +2804,26 @@ fn a_click_on_a_key_hint_does_what_the_key_does(cx: &mut TestAppContext) {
 
     // `v` opens the picker, which takes the keyboard for itself.
     click(cx, "key-volumes");
+}
+
+#[gpui_kit::test]
+    // A directory with a disk above it is not one: its crumb goes to the
+    // top of the scan, as it always did.
+    assert!(!read(&view, cx, Disktree::root_is_a_volume));
+    let crumb = cx.debug_bounds("root-crumb").expect("the root's crumb");
+    cx.simulate_click(crumb.center(), gpui_kit::Modifiers::none());
+    draw(cx);
+    assert!(!read(&view, cx, |app| app.volumes_open));
+
+    update(&view, cx, |app, cx| {
+        app.disk_root = Some(app.root_path.clone());
+        cx.notify();
+    });
+    assert!(read(&view, cx, Disktree::root_is_a_volume));
+    draw(cx);
+    let crumb = cx.debug_bounds("root-crumb").expect("the root's crumb");
+    cx.simulate_click(crumb.center(), gpui_kit::Modifiers::none());
+    draw(cx);
     assert!(read(&view, cx, |app| app.volumes_open));
     press(cx, "escape");
     assert!(!read(&view, cx, |app| app.volumes_open));
@@ -2872,4 +2898,12 @@ fn the_volume_picker_lists_volumes_by_name(cx: &mut TestAppContext) {
     });
     // The home directory stays on top; the drives follow by letter.
     assert_eq!(order, ["Z:\\home", "c:\\", "D:\\", "E:\\"]);
+}
+
+#[gpui_kit::test]
+    // The disk's label in the panel is the same way on.
+    let label = cx.debug_bounds("disk-label").expect("the disk label");
+    cx.simulate_click(label.center(), gpui_kit::Modifiers::none());
+    draw(cx);
+    assert!(read(&view, cx, |app| app.volumes_open));
 }
