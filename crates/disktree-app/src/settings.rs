@@ -1,5 +1,5 @@
-//! View choices kept between launches: what is measured, how deep it is
-//! drawn, and the side panel.
+//! View choices kept between launches: the theme, what is measured and how
+//! deep it is drawn, how a size is written, and the side panel.
 //!
 //! One `key=value` per line, beside the saved SSH hosts. Reading is lenient
 //! on purpose: a key this build does not know, or a value it cannot use, is
@@ -10,11 +10,15 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::state::{PANEL_MAX_REMS, PANEL_MIN_REMS, PANEL_REMS};
+use crate::appearance::ThemeChoice;
+use crate::state::{
+    DEEP_LEVELS, PANEL_MAX_REMS, PANEL_MIN_REMS, PANEL_REMS, USUAL_LEVELS,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
-    /// Levels drawn at once: 1 to 6, as `--depth` takes them.
+    pub theme: ThemeChoice,
+    /// Levels drawn at once: 1 to 6, or to 10 with `deep_levels`.
     pub depth: u32,
     pub include_hidden: bool,
     pub apparent_size: bool,
@@ -24,17 +28,24 @@ pub struct Settings {
     pub panel_rems: f32,
     /// Whether the side panel is shown at all.
     pub show_selection: bool,
+    /// Whether more than six levels may be drawn at once.
+    pub deep_levels: bool,
+    /// Whether sizes are written in GB, thousands, rather than GiB, 1024s.
+    pub decimal_units: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: ThemeChoice::default(),
             depth: 4,
             include_hidden: true,
             apparent_size: false,
             mode: 0,
             panel_rems: PANEL_REMS,
             show_selection: true,
+            deep_levels: false,
+            decimal_units: false,
         }
     }
 }
@@ -54,9 +65,14 @@ impl Settings {
             };
             let value = value.trim();
             match key.trim() {
+                "theme" => {
+                    if let Some(theme) = ThemeChoice::parse(value) {
+                        settings.theme = theme;
+                    }
+                }
                 "depth" => {
                     if let Ok(depth) = value.parse::<u32>()
-                        && (1..=6).contains(&depth)
+                        && (1..=DEEP_LEVELS).contains(&depth)
                     {
                         settings.depth = depth;
                     }
@@ -92,22 +108,40 @@ impl Settings {
                         settings.show_selection = on;
                     }
                 }
+                "units" => match value {
+                    "gb" => settings.decimal_units = true,
+                    "gib" => settings.decimal_units = false,
+                    _ => {}
+                },
+                "deep-levels" => {
+                    if let Some(on) = flag(value) {
+                        settings.deep_levels = on;
+                    }
+                }
                 _ => {}
             }
+        }
+        // The lines come in any order, so the depth is held to what the
+        // file as a whole allows only once all of it is read.
+        if !settings.deep_levels {
+            settings.depth = settings.depth.min(USUAL_LEVELS);
         }
         settings
     }
 
     fn text(&self) -> String {
         format!(
-            "depth={}\nhidden={}\napparent-size={}\nmode={}\n\
-             panel-width={:.2}\npanel={}\n",
+            "theme={}\ndepth={}\nhidden={}\napparent-size={}\nmode={}\n\
+             panel-width={:.2}\npanel={}\ndeep-levels={}\nunits={}\n",
+            self.theme.key(),
             self.depth,
             self.include_hidden,
             self.apparent_size,
             MODES[self.mode.min(MODES.len() - 1)],
             self.panel_rems,
             self.show_selection,
+            self.deep_levels,
+            if self.decimal_units { "gb" } else { "gib" },
         )
     }
 }
@@ -156,12 +190,15 @@ mod tests {
         let path = dir.path().join("config/settings");
         assert_eq!(load(&path).expect("missing"), Settings::default());
         let chosen = Settings {
+            theme: ThemeChoice::Light,
             depth: 5,
             include_hidden: false,
             apparent_size: true,
             mode: 2,
             panel_rems: 30.5,
             show_selection: false,
+            deep_levels: false,
+            decimal_units: true,
         };
         save(&path, &chosen).expect("save");
         assert_eq!(load(&path).expect("load"), chosen);
@@ -171,7 +208,7 @@ mod tests {
     #[test]
     fn one_bad_line_costs_one_setting() {
         let settings = Settings::parse(
-            "depth=5\nfrom-a-newer-build=yes\nnot a setting\n\
+            "theme=plaid\ndepth=5\nfrom-a-newer-build=yes\nnot a setting\n\
              hidden=maybe\nmode=files\npanel-width=900\n",
         );
         assert_eq!(
@@ -188,6 +225,10 @@ mod tests {
     fn a_depth_the_view_cannot_draw_is_not_taken() {
         assert_eq!(Settings::parse("depth=0").depth, 4);
         assert_eq!(Settings::parse("depth=6").depth, 6);
-        assert_eq!(Settings::parse("depth=7").depth, 4);
+        // Past six only for whoever unlocked it, whichever line is first.
+        assert_eq!(Settings::parse("depth=9").depth, 6);
+        assert_eq!(Settings::parse("depth=9\ndeep-levels=true").depth, 9);
+        assert_eq!(Settings::parse("deep-levels=true\ndepth=10").depth, 10);
+        assert_eq!(Settings::parse("deep-levels=true\ndepth=11").depth, 4);
     }
 }

@@ -17,6 +17,7 @@ mod git;
 mod marks;
 mod palette;
 mod settings;
+mod shortcut;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -178,8 +179,15 @@ fn run() -> Result<()> {
             app_menu::install(cx);
             let home = std::env::home_dir();
             let native_look = appearance::follows_system(home.as_deref());
-            if native_look {
-                appearance::apply(cx.window_appearance(), cx);
+            // An Omarchy theme is already followed; anything else is put
+            // in force here, a saved light or dark over either.
+            if native_look || chosen.theme != appearance::ThemeChoice::System {
+                appearance::choose(
+                    chosen.theme,
+                    cx.window_appearance(),
+                    home.as_deref(),
+                    cx,
+                );
             }
             let options = args.options;
             let root_for_app = root.clone();
@@ -312,6 +320,11 @@ fn parse_args_with(
         ..ScanOptions::default()
     };
     let mut depth = saved.depth;
+    let deepest = if saved.deep_levels {
+        state::DEEP_LEVELS
+    } else {
+        state::USUAL_LEVELS
+    };
     let mut disk = false;
     // `std::env::args` panics on a name that is not Unicode, and a path is
     // any name: a restart as administrator hands the root back exactly as
@@ -352,8 +365,8 @@ fn parse_args_with(
                 let value = text(args.next(), "--depth needs a number")?;
                 depth = value.parse().context("--depth needs a number")?;
                 anyhow::ensure!(
-                    (1..=6).contains(&depth),
-                    "--depth must be 1 to 6"
+                    (1..=deepest).contains(&depth),
+                    "--depth must be 1 to {deepest}"
                 );
             }
             "--scan-threads" => {
@@ -446,7 +459,7 @@ fn parse_args_with(
         check,
         choose_root,
         options,
-        depth: depth.clamp(1, 6),
+        depth: depth.clamp(1, deepest),
     })
 }
 
@@ -515,6 +528,16 @@ mod argument_tests {
         .expect("flags");
         assert_eq!(args.depth, 2);
         assert_eq!(args.options.metric, disktree_core::tree::Metric::Bytes);
+
+        // Past six only once the settings allow it.
+        assert!(parse_args_with(arguments(&["--depth", "9"]), &saved).is_err());
+        let deep = settings::Settings {
+            deep_levels: true,
+            ..saved
+        };
+        let args =
+            parse_args_with(arguments(&["--depth", "9"]), &deep).expect("deep");
+        assert_eq!(args.depth, 9);
     }
 
     #[test]

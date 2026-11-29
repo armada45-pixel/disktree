@@ -53,6 +53,21 @@ pub enum ThemeChoice {
 }
 
 impl ThemeChoice {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// The choice as the settings file writes it.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.key() == value)
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::System => "System",
@@ -327,7 +342,9 @@ mod tests {
         {
             choice = choice.next();
             assert_eq!(choice, expected);
+            assert_eq!(ThemeChoice::parse(choice.key()), Some(choice));
         }
+        assert_eq!(ThemeChoice::parse("plaid"), None);
     }
 
     #[test]

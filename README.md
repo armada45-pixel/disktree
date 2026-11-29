@@ -405,6 +405,13 @@ panel's width and whether it is shown are remembered between launches, in
 `disktree/settings` beside the saved SSH hosts; an option on the command
 line still overrules what was saved.
 
+The gear at the end of the bar opens the settings page: the theme (the
+system's, light or dark, as `T` steps through them), up to 10 levels at once
+instead of 6, sizes in GiB (1024s) or GB (1000s, as a drive's box counts),
+and on Windows a shortcut on the Start menu or the desktop, since the
+download has no installer. These are remembered too, and the page names the
+version and build.
+
 The key list closes with `esc`, its Close button, or a click outside it.
 
 On the review screen: `m` trash, `p` permanent, `!` unmark all, `enter`

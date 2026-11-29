@@ -2720,3 +2720,81 @@ fn view_choices_are_written_down_as_they_change(cx: &mut TestAppContext) {
     assert!((again.panel_rems - saved.panel_rems).abs() < f32::EPSILON);
     assert_eq!(again.mode, 1);
 }
+
+#[gpui_kit::test]
+fn the_settings_page_unlocks_deeper_levels(cx: &mut TestAppContext) {
+    cx.update(init_theme);
+    let temp = fixture();
+    let (view, cx) = view_over(temp.path(), cx);
+    draw(cx);
+
+    let gear = cx.debug_bounds("settings").expect("the settings button");
+    cx.simulate_click(gear.center(), gpui_kit::Modifiers::none());
+    draw(cx);
+    assert!(read(&view, cx, |app| app.settings_open));
+    assert!(cx.debug_bounds("settings-card").is_some());
+    // Nothing behind the page takes a key while it is up.
+    press(cx, "]");
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 3);
+    press(cx, "escape");
+    assert!(!read(&view, cx, |app| app.settings_open));
+
+    // Six levels is as deep as the view goes until more are allowed.
+    for _ in 0..9 {
+        press(cx, "]");
+    }
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 6);
+    update(&view, cx, |app, cx| app.set_deep_levels(true, cx));
+    for _ in 0..9 {
+        press(cx, "]");
+    }
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 10);
+    // Taking the allowance back brings the depth back within it.
+    update(&view, cx, |app, cx| app.set_deep_levels(false, cx));
+    draw(cx);
+    assert_eq!(read(&view, cx, |app| app.layout_options.max_depth), 6);
+}
+
+#[gpui_kit::test]
+fn the_settings_page_changes_the_theme_and_names_the_build(
+    cx: &mut TestAppContext,
+) {
+    use crate::appearance::ThemeChoice;
+    use gpui_kit::base::ThemeAppearance;
+
+    cx.update(init_theme);
+    let temp = fixture();
+    let config = tempfile::TempDir::new().expect("tempdir");
+    let path = config.path().join("disktree").join("settings");
+    let (view, cx) = view_over(temp.path(), cx);
+    update(&view, cx, |app, _| app.settings_path = Some(path.clone()));
+    draw(cx);
+    let click = |cx: &mut Window, selector: &'static str| {
+        let at = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(at.center(), gpui_kit::Modifiers::none());
+        draw(cx);
+    };
+    click(cx, "settings");
+    assert!(cx.debug_bounds("about").is_some(), "version and build");
+
+    // Each button puts its theme in force, and the page stays open.
+    for (selector, choice, appearance) in [
+        ("theme-light", ThemeChoice::Light, ThemeAppearance::Light),
+        ("theme-dark", ThemeChoice::Dark, ThemeAppearance::Dark),
+        ("theme-light", ThemeChoice::Light, ThemeAppearance::Light),
+    ] {
+        click(cx, selector);
+        read(&view, cx, |app| {
+            assert_eq!(app.theme_choice, choice);
+            assert!(app.settings_open);
+        });
+        cx.update(|_, cx| assert_eq!(cx.omarchy().appearance, appearance));
+    }
+    // The choice is kept for the next launch.
+    let saved = crate::settings::load(&path).expect("saved");
+    assert_eq!(saved.theme, ThemeChoice::Light);
+    // And the key agrees with the buttons about which one is on.
+    press(cx, "escape");
+    press(cx, "shift-t");
+    assert_eq!(read(&view, cx, |app| app.theme_choice), ThemeChoice::Dark);
+}

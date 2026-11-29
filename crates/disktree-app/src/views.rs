@@ -125,6 +125,9 @@ pub fn root(
     if app.show_help {
         root = root.child(help_overlay(app, cx));
     }
+    if app.settings_open {
+        root = root.child(settings_page(app, cx));
+    }
     if app.volumes_open {
         root = root.child(volumes_dialog(app, window, cx));
     }
@@ -873,6 +876,175 @@ fn page_header(
                     window.focus(&this.focus, cx);
                 })),
         )
+}
+
+/// The choices that are made once and kept: the theme, how deep the view
+/// may go, how a size is written, and on Windows a shortcut to the program.
+fn settings_page(
+    app: &Disktree,
+    cx: &mut Context<'_, Disktree>,
+) -> Stateful<Div> {
+    use crate::appearance::ThemeChoice;
+    use crate::shortcut::Place;
+    use crate::state::{DEEP_LEVELS, USUAL_LEVELS};
+
+    let theme = cx.omarchy().clone();
+    let close: fn(&mut Disktree, &mut Context<'_, Disktree>) =
+        Disktree::close_settings;
+    let entity = cx.entity().downgrade();
+    let row = |label: &'static str, cx: &App| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(widgets::eyebrow(label, cx))
+    };
+    let caption = |words: String| {
+        div()
+            .text_size(text::CAPTION)
+            .text_color(theme.secondary)
+            .child(words)
+    };
+
+    let mut themes = div().flex().flex_row().gap(space::XS);
+    for choice in ThemeChoice::ALL {
+        themes = themes.child(
+            segment(
+                format!("theme-{}", choice.key()),
+                choice.name(),
+                choice == app.theme_choice,
+                &theme,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_theme(choice, window, cx);
+            })),
+        );
+    }
+    let deep = checkbox(
+        "settings-deep",
+        format!("Allow up to {DEEP_LEVELS} levels at once"),
+        if app.deep_levels {
+            CheckboxState::Checked
+        } else {
+            CheckboxState::Unchecked
+        },
+        cx,
+    )
+    .tab_stop(false)
+    .on_change(move |_, _, _, cx| {
+        let _ = entity.update(cx, |this, cx| {
+            this.set_deep_levels(!this.deep_levels, cx);
+        });
+    });
+    let decimal = disktree_core::size::decimal_units();
+    let mut units = div().flex().flex_row().gap(space::XS);
+    for (id, label, on) in [
+        ("units-gib", "GiB \u{00b7} 1024", false),
+        ("units-gb", "GB \u{00b7} 1000", true),
+    ] {
+        units = units.child(
+            segment(id.to_owned(), label, on == decimal, &theme).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.set_decimal_units(on, cx);
+                }),
+            ),
+        );
+    }
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap(space::LG)
+        .w(size::HELP)
+        .p(space::XL)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .child(page_header(
+            "settings-close",
+            gpui_omarchy::IconName::Settings,
+            "Settings",
+            close,
+            cx,
+        ))
+        .child(row("Theme", cx).child(themes))
+        .child(row("Depth", cx).child(deep).child(caption(format!(
+            "The depth control stops at {USUAL_LEVELS} levels otherwise. \
+             Deeper draws many more tiles, most of them too small to read, \
+             and a whole disk gets slow."
+        ))))
+        .child(
+            row("Sizes", cx).child(units).child(caption(
+                "GiB counts in 1024s, as this app and Linux do. GB counts in \
+             1000s, as a drive's box does: a 500 GB drive is 465 GiB."
+                    .into(),
+            )),
+        );
+    // The Windows download is a bare executable with no installer to put
+    // it anywhere; Linux has `make install` and macOS its app bundle.
+    if cfg!(windows) {
+        let shortcut = |id: &'static str,
+                        label: &'static str,
+                        place: Place,
+                        cx: &mut Context<'_, Disktree>| {
+            button(id, label, ButtonVariant::Outline, cx)
+                .tab_stop(false)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    Disktree::create_shortcut(place, cx);
+                }))
+        };
+        card = card.child(
+            row("Shortcuts", cx).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(space::SM)
+                    .child(shortcut(
+                        "shortcut-start",
+                        "Add to Start menu",
+                        Place::StartMenu,
+                        cx,
+                    ))
+                    .child(shortcut(
+                        "shortcut-desktop",
+                        "Add to desktop",
+                        Place::Desktop,
+                        cx,
+                    )),
+            ),
+        );
+    }
+    if let Some((words, status)) = &app.notice {
+        card = card.child(
+            div()
+                .text_size(text::CAPTION)
+                .text_color(widgets::alert_color(*status, cx))
+                .child(words.clone()),
+        );
+    }
+    card = card.child(
+        row("About", cx).child(
+            div()
+                .id("about")
+                .debug_selector(|| "about".into())
+                .text_size(text::BODY)
+                .text_color(theme.foreground)
+                .child(format!(
+                    "disktree {} \u{00b7} build {}",
+                    env!("CARGO_PKG_VERSION"),
+                    env!("DISKTREE_BUILD")
+                )),
+        ),
+    );
+    if let Some(path) = &app.settings_path {
+        card = card.child(
+            div()
+                .text_size(text::CAPTION)
+                .text_color(theme.secondary.opacity(0.7))
+                .child(format!("Kept in {}", path.display())),
+        );
+    }
+    modal("settings", &theme, card, close, cx)
 }
 
 /// The one question disktree asks: a permanent deletion cannot be undone, so
@@ -1655,7 +1827,11 @@ fn view_settings(
                    cx: &mut Context<'_, Disktree>| {
         button(id, label, ButtonVariant::Secondary, cx)
             .tab_stop(false)
-            .disabled(if step < 0 { depth <= 1 } else { depth >= 6 })
+            .disabled(if step < 0 {
+                depth <= 1
+            } else {
+                depth >= app.depth_limit()
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.adjust_depth(step, cx);
                 window.focus(&this.focus, cx);
@@ -1691,6 +1867,57 @@ fn view_settings(
         .child(mode)
         .child(hidden)
         .child(depth_control)
+        .child(with_tooltip(
+            bar_icon("settings", gpui_omarchy::IconName::Settings, &theme)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(cx);
+                    window.focus(&this.focus, cx);
+                })),
+            "Settings: theme, depth, sizes, shortcuts",
+        ))
+}
+
+/// A glyph on the bar that does one thing when clicked.
+fn bar_icon(
+    id: &'static str,
+    name: gpui_omarchy::IconName,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .p(space::XS)
+        .text_color(theme.secondary)
+        .hover(|style| style.bg(theme.hover_fill()).text_color(theme.bright))
+        .child(gpui_omarchy::icon(name).size(icon::MD))
+}
+
+/// One choice of a few, drawn by hand rather than with the toolkit's
+/// group: the theme also changes from `T`, and this reads which one is on
+/// from the app every frame.
+fn segment(
+    id: String,
+    label: &'static str,
+    on: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.clone().into()))
+        .debug_selector(move || id)
+        .px(space::MD)
+        .py(space::XS)
+        .border_1()
+        .border_color(if on {
+            theme.accent
+        } else {
+            theme.control_border()
+        })
+        .text_size(text::BODY)
+        .text_color(if on { theme.bright } else { theme.secondary })
+        .when(on, |this| this.bg(theme.accent.opacity(0.18)))
+        .hover(|this| this.bg(theme.hover_fill()))
+        .cursor_pointer()
+        .child(label)
 }
 
 // ── trail and legend ────────────────────────────────────────────────────
